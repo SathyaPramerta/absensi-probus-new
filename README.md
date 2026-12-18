@@ -1,4 +1,4 @@
-# Absensi Probus v2 (Go + Vue 3 SPA)
+# Absensi Probus v2
 
 Migrasi sistem **Absensi Probus** ke arsitektur modular **Go (Gin + GORM + PostgreSQL)** dan **Vue 3 (Vite + Pinia + Vue Router + Tailwind CSS v4)**, mengadopsi pola arsitektur Layrd.
 
