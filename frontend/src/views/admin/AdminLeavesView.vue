@@ -1,11 +1,13 @@
 <script setup>
 import { computed, onMounted, ref } from 'vue'
 import MedicalCertificateModal from '@/components/MedicalCertificateModal.vue'
+import VerifyAttendanceModal from '@/components/VerifyAttendanceModal.vue'
 import AdminLayout from '@/layouts/AdminLayout.vue'
 import { apiRequest } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
 import { adminLeaveCategoryStyle } from '@/utils/deptColors'
-import { formatDateId, truncateText } from '@/utils/leaveBadges'
+import { extractClaimDate, formatDateId, truncateText } from '@/utils/leaveBadges'
+import { openLeavePdfPreview } from '@/utils/leavePdf'
 
 const auth = useAuthStore()
 const data = ref(null)
@@ -70,6 +72,22 @@ function openMedicalCertificate(lr) {
     staffName: lr.user_name || 'Staf',
     dateRange: `${formatDateId(lr.start_date)} - ${formatDateId(lr.end_date)}`,
     reason: lr.reason || '-',
+  }
+}
+
+const verifyModal = ref({
+  open: false,
+  userId: null,
+  staffName: '',
+  prefillDate: '',
+})
+
+function openVerifyModal(lr, item) {
+  verifyModal.value = {
+    open: true,
+    userId: lr.user_id,
+    staffName: lr.user_name || 'Staf',
+    prefillDate: extractClaimDate(item?.note, lr.reason),
   }
 }
 
@@ -260,7 +278,15 @@ onMounted(() => load(1))
             <tr v-for="req in data?.leave_requests" :key="req.id" class="hover:bg-white/5 transition-all duration-200">
               <td class="px-6 py-4">
                 <div class="font-semibold text-white">{{ req.user_name || 'Staff' }}</div>
-                <div class="text-xs text-gray-400">{{ req.department_name || '-' }} • {{ req.position_name || '-' }}</div>
+                <div class="text-xs text-gray-400">
+                  {{ req.department_name || '-' }} • {{ req.position_name || '-' }}
+                  <span
+                    v-if="req.is_leader"
+                    class="ml-1 inline-flex items-center px-1 py-0.2 rounded text-[10px] bg-amber-500/10 text-amber-300 border border-amber-500/20"
+                  >
+                    👑 Leader
+                  </span>
+                </div>
               </td>
               <td class="px-6 py-4">
                 <div class="font-medium text-white">{{ formatDateId(req.start_date) }} - {{ formatDateId(req.end_date) }}</div>
@@ -277,6 +303,15 @@ onMounted(() => load(1))
                   >
                     <span>{{ item.category }}: {{ item.days_count }}h</span>
                     <span v-if="item.note" class="text-[10px] opacity-75 italic font-normal">• {{ truncateText(item.note, 15) }}</span>
+                    <button
+                      v-if="item.category === 'Tukar PH'"
+                      type="button"
+                      class="ml-1 px-1.5 py-0.2 rounded bg-indigo-500/25 text-indigo-300 hover:bg-indigo-500/40 text-[10px] font-bold transition cursor-pointer"
+                      title="Verifikasi kehadiran fisik staf pada tanggal yang diklaim"
+                      @click="openVerifyModal(req, item)"
+                    >
+                      🔍 Cek
+                    </button>
                   </span>
                 </div>
               </td>
@@ -290,6 +325,9 @@ onMounted(() => load(1))
                   >
                     <span>📎</span> Surat Dokter
                   </button>
+                </div>
+                <div v-if="req.created_at_label" class="text-[10px] text-gray-500 mt-0.5">
+                  Diajukan: {{ req.created_at_label }}
                 </div>
               </td>
               <td class="px-6 py-4">
@@ -308,6 +346,18 @@ onMounted(() => load(1))
                     ✓ Disetujui
                   </span>
                   <div class="text-[10px] text-gray-400 mt-1">{{ req.approver_name || 'Sistem' }}</div>
+                  <div v-if="req.pdf_payload" class="mt-2">
+                    <button
+                      type="button"
+                      class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-sky-300 bg-sky-500/15 hover:bg-sky-500/25 border border-sky-500/30 transition cursor-pointer"
+                      @click="openLeavePdfPreview(req.pdf_payload)"
+                    >
+                      <svg class="w-3.5 h-3.5 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17 17h2a2 2 0 002-2v-4a2 2 0 00-2-2H5a2 2 0 00-2 2v4a2 2 0 002 2h2m2 4h6a2 2 0 002-2v-4a2 2 0 00-2-2H9a2 2 0 00-2 2v4a2 2 0 002 2zm8-12V5a2 2 0 00-2-2H9a2 2 0 00-2 2v4h10z" />
+                      </svg>
+                      Cetak PDF
+                    </button>
+                  </div>
                 </template>
                 <template v-else-if="req.status === 'rejected'">
                   <span class="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-semibold bg-rose-500/10 text-rose-400 border border-rose-500/20">
@@ -365,6 +415,15 @@ onMounted(() => load(1))
       :date-range="medCertModal.dateRange"
       :reason="medCertModal.reason"
       @close="medCertModal.open = false"
+    />
+
+    <VerifyAttendanceModal
+      :open="verifyModal.open"
+      :user-id="verifyModal.userId"
+      :staff-name="verifyModal.staffName"
+      :prefill-date="verifyModal.prefillDate"
+      endpoint="/admin/leaves/verify-attendance"
+      @close="verifyModal.open = false"
     />
   </AdminLayout>
 </template>

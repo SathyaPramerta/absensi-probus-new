@@ -60,6 +60,7 @@ absensi-probus-v2/
 cd frontend
 npm run build
 cd ..
+go run ./cmd/server
 # Set SPA_ENABLED=true di .env
 go build -o absensi-probus.exe ./cmd/server
 ```

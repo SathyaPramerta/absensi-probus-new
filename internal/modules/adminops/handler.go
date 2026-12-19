@@ -197,3 +197,14 @@ func (h *Handler) ListLeaves(c *gin.Context) {
 	}
 	response.OK(c, "Data monitoring cuti berhasil dimuat", res)
 }
+
+func (h *Handler) VerifyStaffAttendance(c *gin.Context) {
+	userID := parseUintQuery(c, "user_id")
+	dateStr := c.Query("date")
+	res, err := h.service.VerifyStaffAttendance(c.Request.Context(), userID, dateStr)
+	if err != nil {
+		handleErr(c, err, "Gagal memverifikasi presensi staf")
+		return
+	}
+	response.OK(c, "Hasil verifikasi presensi staf berhasil dimuat", res)
+}

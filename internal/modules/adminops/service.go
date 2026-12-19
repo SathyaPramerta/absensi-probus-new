@@ -1126,11 +1126,64 @@ type AdminLeaveItemDTO struct {
 	Note      *string `json:"note"`
 }
 
+type PdfPayloadItemDTO struct {
+	Category string `json:"category"`
+	Period   string `json:"period"`
+	Days     int    `json:"days"`
+	Note     string `json:"note"`
+}
+
+type PdfPayloadDTO struct {
+	ID                    uint                `json:"id"`
+	DocNumber             string              `json:"doc_number"`
+	StaffName             string              `json:"staff_name"`
+	StaffEmail            string              `json:"staff_email"`
+	Department            string              `json:"department"`
+	Position              string              `json:"position"`
+	DateRange             string              `json:"date_range"`
+	StartDateISO          string              `json:"start_date_iso"`
+	TotalDays             int                 `json:"total_days"`
+	Reason                string              `json:"reason"`
+	StatusLabel           string              `json:"status_label"`
+	ApproverName          string              `json:"approver_name"`
+	ActionAt              string              `json:"action_at"`
+	ActionNote            string              `json:"action_note"`
+	CreatedAt             string              `json:"created_at"`
+	HasMedicalCertificate bool                `json:"has_medical_certificate"`
+	Items                 []PdfPayloadItemDTO `json:"items"`
+}
+
+type VerifyAttendanceResponse struct {
+	Staff struct {
+		ID         uint   `json:"id"`
+		Name       string `json:"name"`
+		Position   string `json:"position"`
+		Department string `json:"department"`
+	} `json:"staff"`
+	Date              string   `json:"date"`
+	DayName           string   `json:"day_name"`
+	FormattedDate     string   `json:"formatted_date"`
+	IsPhysicalPresent bool     `json:"is_physical_present"`
+	IsHoliday         bool     `json:"is_holiday"`
+	HolidayName       *string  `json:"holiday_name"`
+	IsWeekend         bool     `json:"is_weekend"`
+	FirstIn           *string  `json:"first_in"`
+	LastOut           *string  `json:"last_out"`
+	TotalTaps         int      `json:"total_taps"`
+	Device            *string  `json:"device"`
+	IPAddress         *string  `json:"ip_address"`
+	Location          *string  `json:"location"`
+	LocationCoords    *string  `json:"location_coords"`
+	Notes             []string `json:"notes"`
+	RawRecordsCount   int      `json:"raw_records_count"`
+}
+
 type AdminLeaveDTO struct {
 	ID                    uint                `json:"id"`
 	UserID                uint                `json:"user_id"`
 	UserName              string              `json:"user_name"`
 	UserEmail             string              `json:"user_email"`
+	IsLeader              bool                `json:"is_leader"`
 	DepartmentName        string              `json:"department_name"`
 	PositionName          string              `json:"position_name"`
 	StartDate             string              `json:"start_date"`
@@ -1144,6 +1197,8 @@ type AdminLeaveDTO struct {
 	Status                string              `json:"status"`
 	ApproverName          *string             `json:"approver_name"`
 	ActionNote            *string             `json:"action_note"`
+	CreatedAtLabel        string              `json:"created_at_label"`
+	PdfPayload            *PdfPayloadDTO      `json:"pdf_payload,omitempty"`
 	Items                 []AdminLeaveItemDTO `json:"items"`
 }
 
@@ -1180,23 +1235,25 @@ func (s *Service) ListAdminLeaves(ctx context.Context, deptID uint, status strin
 	dtos := make([]AdminLeaveDTO, 0, len(rows))
 	for _, lr := range rows {
 		dto := AdminLeaveDTO{
-			ID:            lr.ID,
-			UserID:        lr.UserID,
-			StartDate:     lr.StartDate.Format("2006-01-02"),
-			EndDate:       lr.EndDate.Format("2006-01-02"),
-			TotalDays:     int(lr.TotalDays),
-			LeaveDays:     int(lr.LeaveDays),
-			LeaveDutyDays: int(lr.LeaveDutyDays),
-			SickDays:      int(lr.SickDays),
-			Reason:        lr.Reason,
-			Status:        lr.Status,
-			ActionNote:    lr.ActionNote,
+			ID:             lr.ID,
+			UserID:         lr.UserID,
+			StartDate:      lr.StartDate.Format("2006-01-02"),
+			EndDate:        lr.EndDate.Format("2006-01-02"),
+			TotalDays:      int(lr.TotalDays),
+			LeaveDays:      int(lr.LeaveDays),
+			LeaveDutyDays:  int(lr.LeaveDutyDays),
+			SickDays:       int(lr.SickDays),
+			Reason:         lr.Reason,
+			Status:         lr.Status,
+			ActionNote:     lr.ActionNote,
+			CreatedAtLabel: lr.CreatedAt.In(utils.Location()).Format("02 Jan 2006 15:04"),
 		}
 		if lr.User != nil {
 			dto.UserName = lr.User.Name
 			dto.UserEmail = lr.User.Email
 			if lr.User.Position != nil {
 				dto.PositionName = lr.User.Position.Name
+				dto.IsLeader = lr.User.Position.IsLeader.Bool()
 			}
 		}
 		if lr.Department != nil {
@@ -1219,6 +1276,10 @@ func (s *Service) ListAdminLeaves(ctx context.Context, deptID uint, status strin
 				Note:      it.Note,
 			})
 		}
+		if lr.Status == "approved" {
+			lrCopy := lr
+			dto.PdfPayload = buildAdminLeavePdfPayload(&lrCopy)
+		}
 		dtos = append(dtos, dto)
 	}
 
@@ -1238,6 +1299,192 @@ func (s *Service) ListAdminLeaves(ctx context.Context, deptID uint, status strin
 		TotalRows:     total,
 		TotalPages:    int((total + limit - 1) / limit),
 	}, nil
+}
+
+func (s *Service) VerifyStaffAttendance(ctx context.Context, targetUserID uint, dateStr string) (*VerifyAttendanceResponse, error) {
+	if targetUserID == 0 {
+		return nil, &ValidationError{Status: http.StatusUnprocessableEntity, Message: "ID staf wajib diisi."}
+	}
+	target, err := s.repo.FindStaffWithRelations(ctx, targetUserID)
+	if err != nil {
+		if errors.Is(err, ErrNotFound) {
+			return nil, &ValidationError{Status: http.StatusNotFound, Message: "Staf tidak ditemukan."}
+		}
+		return nil, err
+	}
+
+	d, err := time.ParseInLocation("2006-01-02", strings.TrimSpace(dateStr), utils.Location())
+	if err != nil {
+		return nil, &ValidationError{Status: http.StatusUnprocessableEntity, Message: "Format tanggal tidak valid."}
+	}
+	dateISO := d.Format("2006-01-02")
+
+	records, err := s.repo.ListUserAttendanceOnDate(ctx, target.ID, dateISO)
+	if err != nil {
+		return nil, err
+	}
+
+	physical := make([]Attendance, 0)
+	notesSet := make(map[string]bool)
+	notes := make([]string, 0)
+
+	for _, rec := range records {
+		if rec.AttendanceTime != nil {
+			physical = append(physical, rec)
+		}
+		if rec.Note != nil && strings.TrimSpace(*rec.Note) != "" {
+			if !notesSet[*rec.Note] {
+				notesSet[*rec.Note] = true
+				notes = append(notes, *rec.Note)
+			}
+		}
+	}
+
+	ph, err := s.repo.FindPublicHolidayForUserOnDate(ctx, target.Religion, dateISO)
+	if err != nil {
+		return nil, err
+	}
+
+	var resp VerifyAttendanceResponse
+	resp.Staff.ID = target.ID
+	resp.Staff.Name = target.Name
+	resp.Staff.Position = "-"
+	if target.Position != nil {
+		resp.Staff.Position = target.Position.Name
+	}
+	resp.Staff.Department = "-"
+	if target.Department != nil {
+		resp.Staff.Department = target.Department.Name
+	}
+
+	dayNamesID := map[time.Weekday]string{
+		time.Sunday:    "Minggu",
+		time.Monday:    "Senin",
+		time.Tuesday:   "Selasa",
+		time.Wednesday: "Rabu",
+		time.Thursday:  "Kamis",
+		time.Friday:    "Jumat",
+		time.Saturday:  "Sabtu",
+	}
+
+	resp.Date = dateISO
+	resp.DayName = dayNamesID[d.Weekday()]
+	resp.FormattedDate = fmt.Sprintf("%s, %s", resp.DayName, d.Format("02 January 2006"))
+	resp.IsPhysicalPresent = len(physical) > 0
+	resp.IsHoliday = ph != nil
+	if ph != nil {
+		resp.HolidayName = &ph.Name
+	}
+	resp.IsWeekend = d.Weekday() == time.Saturday || d.Weekday() == time.Sunday
+	resp.TotalTaps = len(physical)
+	resp.Notes = notes
+	resp.RawRecordsCount = len(records)
+
+	if len(physical) > 0 {
+		firstIn := physical[0]
+		inStr := firstIn.AttendanceTime.In(utils.Location()).Format("15:04:05")
+		resp.FirstIn = &inStr
+		resp.Device = firstIn.Device
+		resp.IPAddress = firstIn.IPAddress
+
+		loc := extractLocationInfo(firstIn)
+		if loc.Label != "-" {
+			lbl := loc.Label
+			resp.Location = &lbl
+		}
+		if loc.Coords != "" {
+			c := loc.Coords
+			resp.LocationCoords = &c
+		}
+
+		if len(physical) > 1 {
+			lastOut := physical[len(physical)-1]
+			outStr := lastOut.AttendanceTime.In(utils.Location()).Format("15:04:05")
+			resp.LastOut = &outStr
+		}
+	}
+
+	return &resp, nil
+}
+
+func buildAdminLeavePdfPayload(lr *LeaveRequest) *PdfPayloadDTO {
+	deptName := "-"
+	if lr.Department != nil {
+		deptName = lr.Department.Name
+	} else if lr.User != nil && lr.User.Department != nil {
+		deptName = lr.User.Department.Name
+	}
+	posName := "-"
+	if lr.User != nil && lr.User.Position != nil {
+		posName = lr.User.Position.Name
+	}
+	approverName := "Atasan / Sistem"
+	if lr.Approver != nil {
+		approverName = lr.Approver.Name
+	}
+
+	pdfItems := make([]PdfPayloadItemDTO, 0, len(lr.Items))
+	for _, it := range lr.Items {
+		s := it.StartDate.Format("02/01/2006")
+		e := it.EndDate.Format("02/01/2006")
+		period := s
+		if s != e {
+			period = s + " - " + e
+		}
+		note := "-"
+		if it.Note != nil && strings.TrimSpace(*it.Note) != "" {
+			note = *it.Note
+		}
+		pdfItems = append(pdfItems, PdfPayloadItemDTO{
+			Category: it.Category,
+			Period:   period,
+			Days:     int(it.DaysCount),
+			Note:     note,
+		})
+	}
+
+	startFmt := lr.StartDate.Format("02 Jan 2006")
+	endFmt := lr.EndDate.Format("02 Jan 2006")
+	dateRange := startFmt
+	if !lr.StartDate.Equal(lr.EndDate) {
+		dateRange = startFmt + " s/d " + endFmt
+	}
+
+	actAt := "-"
+	if lr.ActionAt != nil {
+		actAt = lr.ActionAt.In(utils.Location()).Format("02 Jan 2006, 15:04") + " WITA"
+	}
+	actNote := "-"
+	if lr.ActionNote != nil && strings.TrimSpace(*lr.ActionNote) != "" {
+		actNote = *lr.ActionNote
+	}
+
+	staffName := "Staf"
+	staffEmail := "-"
+	if lr.User != nil {
+		staffName = lr.User.Name
+		staffEmail = lr.User.Email
+	}
+
+	return &PdfPayloadDTO{
+		ID:                    lr.ID,
+		DocNumber:             fmt.Sprintf("CUTI-%05d", lr.ID),
+		StaffName:             staffName,
+		StaffEmail:            staffEmail,
+		Department:            deptName,
+		Position:              posName,
+		DateRange:             dateRange,
+		StartDateISO:          lr.StartDate.Format("2006-01-02"),
+		TotalDays:             int(lr.TotalDays),
+		Reason:                lr.Reason,
+		StatusLabel:           "DISETUJUI",
+		ApproverName:          approverName,
+		ActionAt:              actAt,
+		ActionNote:            actNote,
+		CreatedAt:             lr.CreatedAt.In(utils.Location()).Format("02 Jan 2006, 15:04") + " WITA",
+		HasMedicalCertificate: lr.MedicalCertificatePath != nil && *lr.MedicalCertificatePath != "",
+		Items:                 pdfItems,
+	}
 }
 
 // --- Helpers ---

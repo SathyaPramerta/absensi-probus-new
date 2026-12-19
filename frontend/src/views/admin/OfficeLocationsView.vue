@@ -1,5 +1,5 @@
 <script setup>
-import { onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AdminLayout from '@/layouts/AdminLayout.vue'
 import { apiRequest } from '@/services/api'
 import { useAuthStore } from '@/stores/auth'
@@ -10,6 +10,143 @@ const loading = ref(true)
 const error = ref('')
 const success = ref('')
 const gpsFeedback = ref('')
+const mapEl = ref(null)
+const mapLoadError = ref(false)
+let leafletMap = null
+let leafletMarker = null
+let leafletCircle = null
+let leafletLoadPromise = null
+let updatingFromMap = false
+
+function loadLeaflet() {
+  if (typeof window !== 'undefined' && window.L) return Promise.resolve(window.L)
+  if (leafletLoadPromise) return leafletLoadPromise
+  leafletLoadPromise = new Promise((resolve, reject) => {
+    if (!document.querySelector('link[data-leaflet-css]')) {
+      const css = document.createElement('link')
+      css.rel = 'stylesheet'
+      css.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'
+      css.crossOrigin = ''
+      css.setAttribute('data-leaflet-css', '1')
+      document.head.appendChild(css)
+    }
+    const existing = document.querySelector('script[data-leaflet-js]')
+    if (existing) {
+      existing.addEventListener('load', () => resolve(window.L))
+      existing.addEventListener('error', reject)
+      return
+    }
+    const script = document.createElement('script')
+    script.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'
+    script.crossOrigin = ''
+    script.setAttribute('data-leaflet-js', '1')
+    script.onload = () => resolve(window.L)
+    script.onerror = reject
+    document.head.appendChild(script)
+  })
+  return leafletLoadPromise
+}
+
+function getModalCoords() {
+  const lat = Number.parseFloat(modal.value.latitude)
+  const lng = Number.parseFloat(modal.value.longitude)
+  const radius = Math.max(10, Number.parseFloat(modal.value.radius_meters) || 100)
+  return {
+    lat: Number.isNaN(lat) ? -8.65 : lat,
+    lng: Number.isNaN(lng) ? 115.216667 : lng,
+    radius,
+  }
+}
+
+function syncMapFromInputs(centerMap = false) {
+  if (!leafletMap || !leafletMarker || !leafletCircle) return
+  const { lat, lng, radius } = getModalCoords()
+  leafletMarker.setLatLng([lat, lng])
+  leafletCircle.setLatLng([lat, lng])
+  leafletCircle.setRadius(radius)
+  if (centerMap) {
+    leafletMap.setView([lat, lng], Math.max(leafletMap.getZoom(), 17))
+  }
+}
+
+function destroyMap() {
+  if (leafletMap) {
+    leafletMap.remove()
+    leafletMap = null
+    leafletMarker = null
+    leafletCircle = null
+  }
+}
+
+async function initMap() {
+  mapLoadError.value = false
+  await nextTick()
+  if (!mapEl.value || !modal.value.open) return
+  try {
+    const L = await loadLeaflet()
+    if (!mapEl.value || !modal.value.open) return
+    destroyMap()
+    const init = getModalCoords()
+    leafletMap = L.map(mapEl.value).setView([init.lat, init.lng], 17)
+
+    const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      maxZoom: 19,
+      referrerPolicy: 'strict-origin-when-cross-origin',
+      attribution: '&copy; OpenStreetMap',
+    }).addTo(leafletMap)
+
+    const satelliteLayer = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 19, attribution: 'Tiles &copy; Esri' },
+    )
+
+    const streetLayer = L.tileLayer(
+      'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+      { maxZoom: 19, attribution: 'Tiles &copy; Esri' },
+    )
+
+    L.control
+      .layers({
+        OpenStreetMap: osmLayer,
+        Satelit: satelliteLayer,
+        'Peta Jalan (Esri)': streetLayer,
+      })
+      .addTo(leafletMap)
+
+    leafletMarker = L.marker([init.lat, init.lng], { draggable: true }).addTo(leafletMap)
+    leafletCircle = L.circle([init.lat, init.lng], {
+      color: '#10b981',
+      fillColor: '#10b981',
+      fillOpacity: 0.2,
+      radius: init.radius,
+    }).addTo(leafletMap)
+
+    leafletMarker.on('dragend', (e) => {
+      const pos = e.target.getLatLng()
+      updatingFromMap = true
+      modal.value.latitude = pos.lat.toFixed(7)
+      modal.value.longitude = pos.lng.toFixed(7)
+      syncMapFromInputs(false)
+      nextTick(() => {
+        updatingFromMap = false
+      })
+    })
+
+    leafletMap.on('click', (e) => {
+      updatingFromMap = true
+      modal.value.latitude = e.latlng.lat.toFixed(7)
+      modal.value.longitude = e.latlng.lng.toFixed(7)
+      syncMapFromInputs(false)
+      nextTick(() => {
+        updatingFromMap = false
+      })
+    })
+
+    setTimeout(() => leafletMap?.invalidateSize(), 120)
+  } catch {
+    mapLoadError.value = true
+  }
+}
 const modal = ref({
   open: false,
   id: null,
@@ -55,9 +192,10 @@ function detectMyLocation() {
   gpsFeedback.value = 'Mengambil koordinat GPS...'
   navigator.geolocation.getCurrentPosition(
     (pos) => {
-      modal.value.latitude = Number(pos.coords.latitude).toFixed(6)
-      modal.value.longitude = Number(pos.coords.longitude).toFixed(6)
-      gpsFeedback.value = `Lokasi terdeteksi (akurasi ±${Math.round(pos.coords.accuracy)} m).`
+      modal.value.latitude = Number(pos.coords.latitude).toFixed(7)
+      modal.value.longitude = Number(pos.coords.longitude).toFixed(7)
+      syncMapFromInputs(true)
+      gpsFeedback.value = `Berhasil mengambil koordinat (akurasi ±${Math.round(pos.coords.accuracy)} meter).`
     },
     (err) => {
       gpsFeedback.value = `Gagal mendeteksi lokasi: ${err.message}`
@@ -131,7 +269,24 @@ async function toggleMode(type) {
   }
 }
 
+watch(
+  () => modal.value.open,
+  (isOpen) => {
+    if (isOpen) {
+      initMap()
+    } else {
+      destroyMap()
+    }
+  },
+)
+
+watch(() => [modal.value.latitude, modal.value.longitude], () => {
+  if (!updatingFromMap) syncMapFromInputs(true)
+})
+watch(() => modal.value.radius_meters, () => syncMapFromInputs(false))
+
 onMounted(load)
+onBeforeUnmount(destroyMap)
 </script>
 
 <template>
@@ -404,7 +559,7 @@ onMounted(load)
 
     <!-- Modal Form -->
     <div v-if="modal.open" class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/60 backdrop-blur-md">
-      <div class="w-full max-w-xl max-h-[90vh] overflow-y-auto bg-slate-900 border border-white/10 rounded-2xl p-6 sm:p-8 shadow-2xl">
+      <div class="w-full max-w-5xl max-h-[92vh] overflow-y-auto bg-slate-900 border border-white/10 rounded-2xl p-6 sm:p-8 shadow-2xl">
         <h3 class="text-xl font-bold text-white mb-1">
           {{ modal.id ? 'Edit Lokasi Kantor 📍' : 'Tambah Lokasi Kantor 📍' }}
         </h3>
@@ -412,116 +567,143 @@ onMounted(load)
           Atur titik koordinat, radius jangkauan, dan batas akurasi sinyal GPS.
         </p>
 
-        <form class="space-y-5" @submit.prevent="save">
-          <div>
-            <label class="block text-sm font-semibold text-gray-300 mb-2">
-              Nama Lokasi Kantor <span class="text-rose-400">*</span>
-            </label>
-            <input
-              v-model="modal.name"
-              type="text"
-              required
-              placeholder="Misal: Kantor Pusat / Cabang Denpasar"
-              class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500 text-sm"
-            />
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+        <form class="grid grid-cols-1 lg:grid-cols-12 gap-6" @submit.prevent="save">
+          <!-- Left Form Column -->
+          <div class="lg:col-span-5 space-y-5">
             <div>
               <label class="block text-sm font-semibold text-gray-300 mb-2">
-                Latitude <span class="text-rose-400">*</span>
+                Nama Lokasi Kantor <span class="text-rose-400">*</span>
               </label>
               <input
-                v-model="modal.latitude"
-                type="number"
-                step="any"
+                v-model="modal.name"
+                type="text"
                 required
-                class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
+                placeholder="Misal: Kantor Pusat / Cabang Denpasar"
+                class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white placeholder-gray-500 focus:outline-none focus:border-emerald-500 text-sm"
               />
             </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label class="block text-sm font-semibold text-gray-300 mb-2">
+                  Latitude <span class="text-rose-400">*</span>
+                </label>
+                <input
+                  v-model="modal.latitude"
+                  type="number"
+                  step="any"
+                  required
+                  class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-300 mb-2">
+                  Longitude <span class="text-rose-400">*</span>
+                </label>
+                <input
+                  v-model="modal.longitude"
+                  type="number"
+                  step="any"
+                  required
+                  class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
+                />
+              </div>
+            </div>
+
             <div>
-              <label class="block text-sm font-semibold text-gray-300 mb-2">
-                Longitude <span class="text-rose-400">*</span>
+              <button
+                type="button"
+                class="w-full px-4 py-2.5 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-400 hover:bg-blue-500/20 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
+                @click="detectMyLocation"
+              >
+                <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
+                </svg>
+                <span>Ambil Titik Lokasi Saya Saat Ini</span>
+              </button>
+              <p v-if="gpsFeedback" class="mt-1.5 text-[11px] text-gray-400">{{ gpsFeedback }}</p>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label class="block text-sm font-semibold text-gray-300 mb-2">
+                  Radius (Meter) <span class="text-rose-400">*</span>
+                </label>
+                <input
+                  v-model="modal.radius_meters"
+                  type="number"
+                  min="10"
+                  max="50000"
+                  required
+                  class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white text-sm focus:outline-none focus:border-emerald-500"
+                />
+                <p class="mt-1 text-[11px] text-gray-500">Rekomendasi: 50 – 150 meter.</p>
+              </div>
+              <div>
+                <label class="block text-sm font-semibold text-gray-300 mb-2">Maks. Akurasi GPS (Meter)</label>
+                <input
+                  v-model="modal.max_accuracy_meters"
+                  type="number"
+                  min="10"
+                  max="10000"
+                  placeholder="Kosongkan = bebas"
+                  class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white placeholder-gray-500 text-sm focus:outline-none focus:border-emerald-500"
+                />
+                <p class="mt-1 text-[11px] text-gray-500">Tolak sinyal meleset &gt; batas (mis. 150m).</p>
+              </div>
+            </div>
+
+            <div class="pt-1">
+              <label class="inline-flex items-center gap-3 cursor-pointer select-none">
+                <input
+                  v-model="modal.is_active"
+                  type="checkbox"
+                  class="w-4 h-4 rounded border-white/20 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
+                />
+                <span class="text-sm font-medium text-gray-200">Aktifkan lokasi kantor ini untuk presensi</span>
               </label>
-              <input
-                v-model="modal.longitude"
-                type="number"
-                step="any"
-                required
-                class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white font-mono text-sm focus:outline-none focus:border-emerald-500"
-              />
+            </div>
+
+            <div class="flex items-center gap-3 pt-2">
+              <button
+                type="submit"
+                class="px-5 py-3 rounded-xl bg-linear-to-r from-emerald-500 to-teal-600 text-white font-semibold text-sm shadow-lg shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-500 transition duration-300 cursor-pointer"
+              >
+                {{ modal.id ? 'Perbarui Lokasi' : 'Simpan Lokasi' }}
+              </button>
+              <button
+                type="button"
+                class="px-5 py-3 rounded-xl bg-white/5 border border-white/10 text-gray-300 font-semibold text-sm hover:bg-white/10 hover:text-white transition duration-300 cursor-pointer"
+                @click="modal.open = false"
+              >
+                Batal
+              </button>
             </div>
           </div>
 
-          <div>
-            <button
-              type="button"
-              class="w-full px-4 py-2.5 rounded-xl bg-blue-500/10 border border-blue-500/30 text-blue-400 hover:bg-blue-500/20 text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer"
-              @click="detectMyLocation"
-            >
-              <svg class="w-4 h-4 shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M17.657 16.657L13.414 20.9a1.998 1.998 0 01-2.827 0l-4.244-4.243a8 8 0 1111.314 0z" />
-                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 11a3 3 0 11-6 0 3 3 0 016 0z" />
-              </svg>
-              <span>Ambil Titik Lokasi Saya Saat Ini</span>
-            </button>
-            <p v-if="gpsFeedback" class="mt-1.5 text-[11px] text-gray-400">{{ gpsFeedback }}</p>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label class="block text-sm font-semibold text-gray-300 mb-2">
-                Radius (Meter) <span class="text-rose-400">*</span>
-              </label>
-              <input
-                v-model="modal.radius_meters"
-                type="number"
-                min="10"
-                max="50000"
-                required
-                class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white text-sm focus:outline-none focus:border-emerald-500"
-              />
-              <p class="mt-1 text-[11px] text-gray-500">Rekomendasi: 50 – 150 meter.</p>
+          <!-- Right Interactive Map Column -->
+          <div class="lg:col-span-7 flex flex-col">
+            <div class="flex items-center justify-between mb-2">
+              <span class="text-sm font-semibold text-gray-300">Peta Interaktif &amp; Pratinjau Radius</span>
+              <span class="text-[11px] text-gray-400">Klik peta atau geser pin untuk mengatur titik kantor</span>
             </div>
-            <div>
-              <label class="block text-sm font-semibold text-gray-300 mb-2">Maks. Akurasi GPS (Meter)</label>
-              <input
-                v-model="modal.max_accuracy_meters"
-                type="number"
-                min="10"
-                max="10000"
-                placeholder="Kosongkan = bebas"
-                class="w-full px-4 py-3 rounded-xl bg-slate-900/50 border border-white/10 text-white placeholder-gray-500 text-sm focus:outline-none focus:border-emerald-500"
-              />
-              <p class="mt-1 text-[11px] text-gray-500">Tolak sinyal meleset &gt; batas (mis. 150m).</p>
+            <div
+              v-if="mapLoadError"
+              class="w-full rounded-2xl border border-white/10 bg-slate-900/80 flex items-center justify-center text-xs text-gray-400 p-6 text-center"
+              style="height: 380px;"
+            >
+              Peta interaktif tidak dapat dimuat (butuh koneksi internet). Anda tetap dapat mengisi Latitude &amp; Longitude secara manual atau memakai tombol Ambil Titik Lokasi Saya.
             </div>
-          </div>
-
-          <div class="pt-1">
-            <label class="inline-flex items-center gap-3 cursor-pointer select-none">
-              <input
-                v-model="modal.is_active"
-                type="checkbox"
-                class="w-4 h-4 rounded border-white/20 bg-slate-900 text-emerald-500 focus:ring-emerald-500"
-              />
-              <span class="text-sm font-medium text-gray-200">Aktifkan lokasi kantor ini untuk presensi</span>
-            </label>
-          </div>
-
-          <div class="flex items-center gap-3 pt-2">
-            <button
-              type="submit"
-              class="px-5 py-3 rounded-xl bg-linear-to-r from-emerald-500 to-teal-600 text-white font-semibold text-sm shadow-lg shadow-emerald-500/20 hover:from-emerald-400 hover:to-teal-500 transition duration-300 cursor-pointer"
-            >
-              {{ modal.id ? 'Perbarui Lokasi' : 'Simpan Lokasi' }}
-            </button>
-            <button
-              type="button"
-              class="px-5 py-3 rounded-xl bg-white/5 border border-white/10 text-gray-300 font-semibold text-sm hover:bg-white/10 hover:text-white transition duration-300 cursor-pointer"
-              @click="modal.open = false"
-            >
-              Batal
-            </button>
+            <div
+              v-else
+              ref="mapEl"
+              class="w-full rounded-2xl border border-white/10 overflow-hidden bg-slate-900/80"
+              style="height: 380px;"
+            ></div>
+            <p class="mt-2 text-[11px] text-gray-500">
+              Tips: Anda juga dapat menyalin koordinat langsung dari Google Maps (klik kanan pada titik di Google Maps) lalu tempel ke kolom Latitude &amp; Longitude.
+            </p>
           </div>
         </form>
       </div>

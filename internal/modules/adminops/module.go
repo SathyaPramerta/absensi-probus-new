@@ -40,5 +40,6 @@ func (m *Module) RegisterRoutes(router *gin.RouterGroup) {
 		admin.DELETE("/attendances/:id/note", m.handler.DestroyNote)
 
 		admin.GET("/leaves", m.handler.ListLeaves)
+		admin.GET("/leaves/verify-attendance", m.handler.VerifyStaffAttendance)
 	}
 }

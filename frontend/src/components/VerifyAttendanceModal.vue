@@ -8,6 +8,7 @@ const props = defineProps({
   userId: { type: [Number, String], default: null },
   staffName: { type: String, default: 'Staf Terpilih' },
   prefillDate: { type: String, default: '' },
+  endpoint: { type: String, default: '/supervisor/leaves/verify-attendance' },
 })
 
 const emit = defineEmits(['close'])
@@ -45,7 +46,7 @@ async function executeCheck() {
   result.value = null
   try {
     const res = await apiRequest(
-      `/supervisor/leaves/verify-attendance?user_id=${encodeURIComponent(props.userId)}&date=${encodeURIComponent(checkDate.value)}`,
+      `${props.endpoint}?user_id=${encodeURIComponent(props.userId)}&date=${encodeURIComponent(checkDate.value)}`,
       { token: auth.token },
     )
     result.value = res.data
